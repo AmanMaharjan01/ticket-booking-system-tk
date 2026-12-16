@@ -4,6 +4,10 @@ An end-to-end concert ticket booking app: a **React + TypeScript** frontend and 
 
 The core requirement — **two users must never book the same ticket** — is enforced in the database with row-level locks and constraints, proven by concurrency tests, and explained in [How double-booking is prevented](#how-double-booking-is-prevented).
 
+![Booking 1 VIP + 2 General Admission tickets: pick tiers, pay with the simulated card, get assigned seats, see it in My bookings](docs/demo.gif)
+
+<sub>Browse events → pick 1 VIP + 2 GA → pay with the simulated test card → booking confirmed with specific tickets → My bookings. Higher-quality version: [docs/demo.mp4](docs/demo.mp4).</sub>
+
 - [Quick start](#quick-start)
 - [Architecture](#architecture)
 - [How double-booking is prevented](#how-double-booking-is-prevented)
@@ -264,6 +268,62 @@ The integration suite wipes its database before running and refuses any database
 ---
 
 ## Scaling to 1M DAU / 50k concurrent users
+
+### High-level architecture
+
+```mermaid
+flowchart TB
+  U([Users worldwide])
+
+  subgraph Edge["Edge: global"]
+    CDN[CDN<br/>SPA assets + cached GET /events]
+    WAF[WAF / API gateway<br/>TLS, global rate limits, bot protection]
+    WR[Virtual waiting room<br/>on-sale admission tokens]
+  end
+
+  subgraph Region["Event's home region: multi-AZ"]
+    LB[Load balancer]
+    subgraph API["Booking API: stateless, autoscaled"]
+      A1[API pod]
+      A2[API pod]
+      A3[API pod …]
+    end
+    R[(Redis cluster<br/>rate limits, waiting room,<br/>availability cache)]
+    PGB[PgBouncer<br/>connection pooling]
+    PG[(PostgreSQL primary<br/>inventory source of truth)]
+    PGS[(Sync standby<br/>other AZ, auto-failover)]
+    RR[(Read replicas<br/>availability, booking history)]
+    SW[Hold sweeper<br/>SKIP LOCKED, safe to run on many pods]
+    Q[[Queue / outbox<br/>emails, receipts, refunds]]
+  end
+
+  PAY[Payment provider<br/>idempotency key = booking id]
+  OBS[Metrics, logs, traces<br/>SLO alerts on p95 and errors]
+
+  U --> CDN
+  U --> WAF --> WR --> LB
+  CDN -. cache miss .-> LB
+  LB --> A1 & A2 & A3
+  API --> R
+  API -->|bookings: 2 short tx| PGB --> PG
+  API -->|reads| RR
+  PG -->|sync replication| PGS
+  PG -->|async replication| RR
+  SW --> PG
+  API --> PAY
+  API --> Q
+  API -.-> OBS
+```
+
+| Layer | Handles | Why it scales |
+|---|---|---|
+| CDN | Static app + `GET /events` (max-age=2s) | 50k pollers become a few origin requests/s |
+| Gateway + waiting room | Spikes, bots, spam clicks | Admits buyers at the rate the backend is sized for |
+| Stateless API pods | Validation, booking logic | Add pods horizontally; no session state |
+| Redis | Global rate limits, queue tokens, cached counts | Shared across pods, in memory |
+| PgBouncer → Postgres primary | Only the booking writes | `SKIP LOCKED` keeps buyers parallel; short transactions |
+| Read replicas | Browsing, history | Keep read load off the primary |
+| Shards by `event_id` (later) | More than one primary can take | Each booking touches one event, so no cross-shard transactions |
 
 **Back-of-envelope.** 1M daily users, mostly browsing. Even if 10% book, that's ~100k bookings/day ≈ 1–2/s on average. The design target is the **spike**: an on-sale where 50k people are on the page and, say, 5k try to book in the same minute (~100 bookings/s, bursts higher), while 50k clients refresh availability.
 
