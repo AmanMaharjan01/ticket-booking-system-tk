@@ -1,0 +1,65 @@
+# Full local stack: `docker compose up --build`, then open http://localhost:8080
+#   frontend  http://localhost:8080
+#   API       http://localhost:4000/api   (OpenAPI docs at http://localhost:4000/docs)
+#   Postgres  localhost:5433              (5433 to avoid clashing with a local Postgres)
+
+x-backend-image: &backend-image
+  build: ./backend
+  image: booking-backend:local
+
+services:
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: booking
+      POSTGRES_PASSWORD: booking
+      POSTGRES_DB: booking
+    ports:
+      - '5433:5432'
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./backend/docker/postgres-init.sql:/docker-entrypoint-initdb.d/01-test-db.sql:ro
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U booking -d booking']
+      interval: 2s
+      timeout: 3s
+      retries: 30
+    restart: unless-stopped
+
+  # One-shot job: apply migrations and seed demo events, then exit.
+  migrate:
+    <<: *backend-image
+    command: ['sh', '-c', 'node_modules/.bin/node-pg-migrate up -m migrations && node dist/scripts/seed.js']
+    environment:
+      DATABASE_URL: postgres://booking:booking@postgres:5432/booking
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  backend:
+    <<: *backend-image
+    environment:
+      DATABASE_URL: postgres://booking:booking@postgres:5432/booking
+      CORS_ORIGINS: http://localhost:8080,http://localhost:5173
+      LOG_LEVEL: info
+    ports:
+      - '4000:4000'
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    restart: unless-stopped
+
+  frontend:
+    build:
+      context: ./frontend
+      args:
+        # Called from the user's browser, so it is the host-mapped API address.
+        VITE_API_BASE_URL: ${VITE_API_BASE_URL:-http://localhost:4000/api}
+    ports:
+      - '8080:80'
+    depends_on:
+      - backend
+    restart: unless-stopped
+
+volumes:
+  pgdata:
