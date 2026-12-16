@@ -1,0 +1,29 @@
+{
+  "name": "booking-system",
+  "private": true,
+  "type": "module",
+  "description": "Concert ticket booking system (React + Node.js)",
+  "scripts": {
+    "prepare": "husky",
+    "install:all": "npm install && npm --prefix frontend install && npm --prefix backend install",
+    "db:up": "docker compose up -d postgres",
+    "db:migrate": "npm --prefix backend run migrate",
+    "db:seed": "npm --prefix backend run seed",
+    "dev": "npm --prefix frontend run dev",
+    "dev:mock": "npm --prefix frontend run dev:mock",
+    "dev:backend": "npm --prefix backend run dev",
+    "storybook": "npm --prefix frontend run storybook",
+    "lint": "npm --prefix frontend run lint && npm --prefix backend run lint",
+    "typecheck": "npm --prefix frontend run typecheck && npm --prefix backend run typecheck",
+    "test": "npm --prefix frontend run test -- --run && npm --prefix backend run test -- --run",
+    "test:stories": "npm --prefix frontend run test:stories",
+    "test:integration": "npm --prefix backend run test:integration",
+    "build": "npm --prefix frontend run build && npm --prefix backend run build"
+  },
+  "devDependencies": {
+    "@commitlint/cli": "^21.3.0",
+    "@commitlint/config-conventional": "^21.3.0",
+    "husky": "^9.1.7",
+    "lint-staged": "^17.7.0"
+  }
+}
