@@ -1,0 +1,17 @@
+@import 'tailwindcss';
+
+@theme {
+  --font-sans: 'Inter', ui-sans-serif, system-ui, sans-serif;
+
+  /* Ticket tier accents, used for badge text on a 10% tint of the same colour.
+     Dark enough for WCAG AA contrast (4.5:1) at small text sizes. */
+  --color-tier-vip: oklch(0.45 0.2 300);
+  --color-tier-front-row: oklch(0.48 0.14 45);
+  --color-tier-ga: oklch(0.45 0.09 200);
+}
+
+@layer base {
+  html {
+    @apply bg-slate-50 text-slate-900 antialiased;
+  }
+}
