@@ -272,57 +272,51 @@ The integration suite wipes its database before running and refuses any database
 ### High-level architecture
 
 ```mermaid
+%%{init: {'themeVariables': {'fontSize': '14px'}, 'flowchart': {'padding': 18, 'nodeSpacing': 90, 'rankSpacing': 90}}}%%
 flowchart TB
   U([Users worldwide])
 
   subgraph Edge["Edge: global"]
-    CDN[CDN<br/>SPA assets + cached GET /events]
-    WAF[WAF / API gateway<br/>TLS, global rate limits, bot protection]
-    WR[Virtual waiting room<br/>on-sale admission tokens]
+    CDN[/"CDN<br/>app + cached availability"/]
+    WR{{"Waiting room<br/>lets buyers in gradually"}}
   end
 
-  subgraph Region["Event's home region: multi-AZ"]
-    LB[Load balancer]
-    subgraph API["Booking API: stateless, autoscaled"]
-      A1[API pod]
-      A2[API pod]
-      A3[API pod …]
-    end
-    R[(Redis cluster<br/>rate limits, waiting room,<br/>availability cache)]
-    PGB[PgBouncer<br/>connection pooling]
-    PG[(PostgreSQL primary<br/>inventory source of truth)]
-    PGS[(Sync standby<br/>other AZ, auto-failover)]
-    RR[(Read replicas<br/>availability, booking history)]
-    SW[Hold sweeper<br/>SKIP LOCKED, safe to run on many pods]
-    Q[[Queue / outbox<br/>emails, receipts, refunds]]
+  subgraph Region["Home region: several data centres"]
+    LB(("Load<br/>balancer"))
+    API[["Booking API"]]
+    R[("Redis<br/>rate limits +<br/>waiting line")]
+    PG[("Postgres<br/>primary")]
+    SB[("Standby")]
+    RR[("Read<br/>replicas")]
   end
 
-  PAY[Payment provider<br/>idempotency key = booking id]
-  OBS[Metrics, logs, traces<br/>SLO alerts on p95 and errors]
+  PAY>"Payment provider"]
 
-  U --> CDN
-  U --> WAF --> WR --> LB
-  CDN -. cache miss .-> LB
-  LB --> A1 & A2 & A3
-  API --> R
-  API -->|bookings: 2 short tx| PGB --> PG
+  U -->|browse| CDN
+  U -->|book| WR
+  WR -.->|keeps the line in| R
+  CDN -.->|cache miss| LB
+  WR -->|admitted| LB
+  LB --> API
+  API -->|"Step 1: rate limit"| R
+  API -->|"Step 2: hold<br/>Step 4: confirm"| PG
+  API -->|"Step 3: charge"| PAY
   API -->|reads| RR
-  PG -->|sync replication| PGS
-  PG -->|async replication| RR
-  SW --> PG
-  API --> PAY
-  API --> Q
-  API -.-> OBS
+  PG -.->|failover copy| SB
+  PG -.->|copy| RR
 ```
 
-| Layer | Handles | Why it scales |
+<sub>Steps 1–4 are the order of one booking.</sub>
+
+| Piece | What it does | Why it scales |
 |---|---|---|
-| CDN | Static app + `GET /events` (max-age=2s) | 50k pollers become a few origin requests/s |
-| Gateway + waiting room | Spikes, bots, spam clicks | Admits buyers at the rate the backend is sized for |
-| Stateless API pods | Validation, booking logic | Add pods horizontally; no session state |
-| Redis | Global rate limits, queue tokens, cached counts | Shared across pods, in memory |
-| PgBouncer → Postgres primary | Only the booking writes | `SKIP LOCKED` keeps buyers parallel; short transactions |
-| Read replicas | Browsing, history | Keep read load off the primary |
+| CDN | Serves the app and `GET /events` (max-age=2s) | 50k users refreshing become a few requests/s to our servers |
+| Waiting room | Gate at the edge; the line itself is kept in Redis | Turns an on-sale spike into a steady stream the backend is sized for |
+| Load balancer + Booking API | Validation and booking logic | Stateless servers: add more horizontally; unhealthy ones are skipped |
+| Redis | Rate limits shared by all servers, waiting-room line | In memory; spam clicks are stopped before the database |
+| Postgres primary (via PgBouncer) | The only place tickets are held and sold | `SKIP LOCKED` keeps buyers parallel; transactions are short |
+| Standby | Copy of the primary in another data centre | Automatic failover keeps bookings available |
+| Read replicas | Event pages and booking history | Keep browsing load off the primary |
 | Shards by `event_id` (later) | More than one primary can take | Each booking touches one event, so no cross-shard transactions |
 
 **Back-of-envelope.** 1M daily users, mostly browsing. Even if 10% book, that's ~100k bookings/day ≈ 1–2/s on average. The design target is the **spike**: an on-sale where 50k people are on the page and, say, 5k try to book in the same minute (~100 bookings/s, bursts higher), while 50k clients refresh availability.
