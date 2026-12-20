@@ -278,13 +278,17 @@ flowchart TB
 
   subgraph Edge["Edge: global"]
     CDN[/"CDN<br/>app + cached availability"/]
-    WR{{"Waiting room<br/>lets buyers in gradually"}}
+    WR{{"Waiting room<br/>lets buyers in gradually<br/><i>IP rate limit + bot check</i>"}}
   end
 
   subgraph Region["Home region: several data centres"]
     LB(("Load<br/>balancer"))
-    API[["Booking API"]]
+    subgraph Svc["Services: stateless, many copies"]
+      WRS["Waiting-room<br/>service"]
+      API[["Booking API"]]
+    end
     R[("Redis<br/>rate limits +<br/>waiting line")]
+    RS[("Redis<br/>replica")]
     PG[("Postgres<br/>primary")]
     SB[("Standby")]
     RR[("Read<br/>replicas")]
@@ -294,15 +298,17 @@ flowchart TB
 
   U -->|browse| CDN
   U -->|book| WR
-  WR -.->|keeps the line in| R
   CDN -.->|cache miss| LB
-  WR -->|admitted| LB
-  LB --> API
+  WR -->|"join line,<br/>then admitted"| LB
+  LB --> WRS
+  LB -->|with signed pass| API
+  WRS -.->|keeps the line in| R
   API -->|"Step 1: rate limit"| R
   API -->|"Step 2: hold<br/>Step 4: confirm"| PG
   API -->|"Step 3: charge"| PAY
   API -->|reads| RR
   PG -.->|failover copy| SB
+  R -.->|failover copy| RS
   PG -.->|copy| RR
 ```
 
@@ -311,9 +317,10 @@ flowchart TB
 | Piece | What it does | Why it scales |
 |---|---|---|
 | CDN | Serves the app and `GET /events` (max-age=2s) | 50k users refreshing become a few requests/s to our servers |
-| Waiting room | Gate at the edge; the line itself is kept in Redis | Turns an on-sale spike into a steady stream the backend is sized for |
-| Load balancer + Booking API | Validation and booking logic | Stateless servers: add more horizontally; unhealthy ones are skipped |
-| Redis | Rate limits shared by all servers, waiting-room line | In memory; spam clicks are stopped before the database |
+| Waiting room | Gate at the edge: rate limit per IP, bot check, and checks the signed pass without a network call | Turns an on-sale spike into a steady stream the backend is sized for |
+| Waiting-room service | Joins buyers to the line (one place per user, `ZADD NX`), reports their place, issues signed passes | Keeps Redis private; tiny, stateless, scales on its own |
+| Load balancer + services | Routes `/queue` to the waiting-room service and `/api` to the Booking API. Origin only accepts CDN traffic, and the Booking API re-checks the pass, so nobody skips the line | Stateless servers: add more horizontally; unhealthy ones are skipped |
+| Redis + replica | Rate limits shared by all servers, waiting-room line (private, never reached from the edge). Replica takes over automatically (Sentinel or managed Redis) | In memory; spam clicks are stopped before the database |
 | Postgres primary (via PgBouncer) | The only place tickets are held and sold | `SKIP LOCKED` keeps buyers parallel; transactions are short |
 | Standby | Copy of the primary in another data centre | Automatic failover keeps bookings available |
 | Read replicas | Event pages and booking history | Keep browsing load off the primary |
