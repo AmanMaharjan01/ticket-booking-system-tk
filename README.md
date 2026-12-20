@@ -296,8 +296,8 @@ flowchart TB
 
   PAY>"Payment provider"]
 
-  U -->|browse| CDN
-  U -->|book| WR
+  U -->|"First: browse"| CDN
+  CDN -->|"Then: book"| WR
   CDN -.->|cache miss| LB
   WR -->|"join line,<br/>then admitted"| LB
   LB --> WRS
